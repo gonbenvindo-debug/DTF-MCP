@@ -1,18 +1,42 @@
 import json
+from functools import reduce
 from io import BytesIO
 from itertools import count
 from math import ceil, cos, isfinite, sqrt, tau
 from pathlib import Path
+from statistics import median_low
 from typing import Annotated, Literal
 
 from mcp.server import MCPServer
-from PIL import Image, ImageChops, ImageCms, ImageOps
+from PIL import Image, ImageChops, ImageCms, ImageColor, ImageOps
 from pydantic import Field
 
 server = MCPServer("DTF MCP")
 DEFAULT_DPI = 300
 MAX_PIXELS = 48_000_000
 Background = Literal["auto", "alpha", "black", "white"]
+
+
+def detect_background(rgba: Image.Image) -> str:
+    if rgba.getchannel("A").getextrema()[0] < 255:
+        return "alpha"
+    right, bottom = rgba.width - 1, rgba.height - 1
+    corners = [rgba.getpixel((x, y))[:3] for x in (0, right) for y in (0, bottom)]
+    if all(max(pixel) <= 8 for pixel in corners):
+        return "black"
+    if all(min(pixel) >= 247 for pixel in corners):
+        return "white"
+    border = [rgba.getpixel(point)[:3] for i in range(17) for point in (
+        (right * i // 16, 0), (right * i // 16, bottom), (0, bottom * i // 16), (right, bottom * i // 16),
+    )]
+    matte = tuple(median_low(channel) for channel in zip(*border))
+
+    def matches(pixel):
+        return max(abs(value - base) for value, base in zip(pixel, matte)) <= 8
+
+    if all(map(matches, corners)) and sum(map(matches, border)) >= .8 * len(border):
+        return "#%02x%02x%02x" % matte
+    raise ValueError("No uniform background detected. Choose background='alpha', 'black', or 'white'.")
 
 
 def screen(coverage: Image.Image, lpi: int, dpi: int) -> Image.Image:
@@ -41,7 +65,7 @@ def halftone(
 ) -> dict[str, str | int | float]:
     """Prepare a local DTF PNG with a 45-degree dot screen and binary alpha.
 
-    Auto uses existing transparency or detects a black or white matte at all four corners.
+    Auto uses existing transparency or detects a uniform matte, including colored backgrounds.
     Force alpha to retain opaque ink, or black/white to screen against that garment color.
     Returns the new file path, print size, and verified pixel counts.
     """
@@ -75,30 +99,33 @@ def halftone(
     height = max(1, round(width * rgba.height / rgba.width))
     if width * height > MAX_PIXELS:
         raise ValueError("Output exceeds 48 megapixels. Choose a smaller width_cm.")
-    if background == "auto":
-        if rgba.getchannel("A").getextrema()[0] < 255:
-            background = "alpha"
-        else:
-            corners = [rgba.getpixel((x, y))[:3] for x in (0, rgba.width - 1) for y in (0, rgba.height - 1)]
-            if all(max(pixel) <= 8 for pixel in corners):
-                background = "black"
-            elif all(min(pixel) >= 247 for pixel in corners):
-                background = "white"
-            else:
-                raise ValueError("Mixed corner colors. Choose background='alpha', 'black', or 'white'.")
+    detected = detect_background(rgba) if background == "auto" else background
 
     rgba = rgba.resize((width, height), Image.Resampling.LANCZOS)
     coverage = rgba.getchannel("A")
     rgb = rgba.convert("RGB")
-    if background in ("black", "white"):
-        distance = ImageOps.invert(rgb) if background == "white" else rgb
-        r, g, b = distance.split()
-        strength = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    if detected != "alpha":
+        matte = ImageColor.getrgb(detected)
+        bands = rgb.split()
+        # Minimum opacity that keeps each recovered ink channel within 0..255.
+        contrast = (band.point([
+            round(255 * max((v - base) / max(1, 255 - base), (base - v) / max(1, base)))
+            for v in range(256)
+        ]) for band, base in zip(bands, matte))
+        strength = reduce(ImageChops.lighter, contrast)
         # Dense, darker dots keep faint glows close to their original ink colors.
         ink = strength.point([round(255 * v / (v + .12 * (255 - v))) for v in range(256)])
-        rgb = Image.merge("RGBa", (r, g, b, ink)).convert("RGBA").convert("RGB")
-        if background == "white":
-            rgb = ImageOps.invert(rgb)
+        if detected.startswith("#"):
+            # Fade compression noise near the detected color before screening.
+            delta = reduce(ImageChops.lighter, (band.point([abs(v - base) for v in range(256)])
+                                               for band, base in zip(bands, matte)))
+            fade = delta.point([min(255, max(0, v - 8) * 32) for v in range(256)])
+            coverage = ImageChops.multiply(coverage, fade)
+        contributions = [
+            ImageChops.subtract(band, ink.point([round(base * (255 - a) / 255) for a in range(256)]))
+            for band, base in zip(bands, matte)
+        ]
+        rgb = Image.merge("RGBa", (*contributions, ink)).convert("RGBA").convert("RGB")
         coverage = ImageChops.multiply(coverage, ink)
     rgb.putalpha(screen(coverage, lpi, dpi))
     rgb.info.clear()
@@ -121,7 +148,7 @@ def halftone(
             output.unlink(missing_ok=True)
             raise
         return {
-            "path": str(output), "background": background, "width_px": width, "height_px": height,
+            "path": str(output), "background": detected, "width_px": width, "height_px": height,
             "width_cm": round(width / dpi * 2.54, 3), "height_cm": round(height / dpi * 2.54, 3),
             "dpi": dpi, "lpi": lpi, "transparent": histogram[0], "opaque": histogram[255],
             "semitransparent": sum(histogram[1:255]),

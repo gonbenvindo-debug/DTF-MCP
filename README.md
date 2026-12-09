@@ -11,7 +11,7 @@ Com [uv](https://docs.astral.sh/uv/getting-started/installation/) e Git instalad
   "mcpServers": {
     "dtf": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/gonbenvindo-debug/DTF-MCP@v0.1.0", "dtf-mcp"]
+      "args": ["--from", "git+https://github.com/gonbenvindo-debug/DTF-MCP@v0.1.1", "dtf-mcp"]
     }
   }
 }
@@ -28,7 +28,7 @@ Recebes o caminho de `raio-halftone.png`, as dimensões e a contagem de píxeis 
 | Argumento | Predefinição | Utilização |
 | --- | --- | --- |
 | `image_path` | Obrigatório | Caminho absoluto de um PNG ou JPEG acessível ao servidor. |
-| `background` | `auto` | Usa a transparência existente. Numa imagem opaca, verifica os quatro cantos para detetar um fundo preto ou branco. Se forem ambíguos, pede uma escolha explícita. |
+| `background` | `auto` | Usa a transparência existente. Numa imagem opaca, reconhece preto, branco ou outra cor uniforme nas margens, com tolerância a pequenas variações. Se a cor for ambígua, pede uma escolha explícita. |
 | `width_cm` | Largura física da imagem | Largura final de toda a tela. Usa a resolução do original quando disponível e assume 300 ppp quando ausente. |
 | `lpi` | `40` | Lineatura nominal de 15 a 60 linhas por polegada. Um valor mais alto aproxima os pontos. A grelha é arredondada ao píxel mais próximo. |
 | `dpi` | `300` | Resolução de saída, entre 150 e 1200 dpi. Alterar este valor conserva a largura física e a lineatura pedidas. |

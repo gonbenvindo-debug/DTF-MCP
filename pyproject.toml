@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dtf-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local MCP tools for preparing direct-to-film artwork"
 readme = "README.md"
 requires-python = ">=3.11"
