@@ -9,6 +9,26 @@ from PIL import Image, ImageStat
 
 
 class HalftoneTest(unittest.IsolatedAsyncioTestCase):
+    async def test_dark_backdrop_does_not_print_a_rectangle(self):
+        process = StdioServerParameters(command=sys.executable, args=["-m", "dtf_mcp"])
+        with TemporaryDirectory() as folder:
+            path = Path(folder, "glow.png")
+            art = Image.new("RGB", (192, 128), (2, 8, 24))
+            art.paste((6, 24, 65), (48, 0, 144, 128))
+            art.paste((0, 0, 255), (64, 32, 96, 96))
+            art.paste((32, 220, 255), (96, 32, 128, 96))
+            art.save(path)
+            async with Client(process) as client:
+                for mode in ("auto", "black"):
+                    report = await client.call_tool("halftone", {"image_path": str(path), "background": mode})
+                    self.assertFalse(report.is_error, report.content)
+                    with Image.open(report.structured_content["path"]) as saved:
+                        alpha = saved.getchannel("A")
+                        self.assertIsNone(alpha.crop((0, 0, 48, 128)).getbbox())
+                        self.assertIsNone(alpha.crop((0, 0, 192, 1)).getbbox())
+                        self.assertGreater(ImageStat.Stat(alpha.crop((66, 34, 94, 94))).mean[0], 200)
+                        self.assertEqual(alpha.crop((98, 34, 126, 94)).getextrema(), (255, 255))
+
     async def test_print_workflow(self):
         process = StdioServerParameters(command=sys.executable, args=["-m", "dtf_mcp"])
         with TemporaryDirectory() as folder:

@@ -11,7 +11,7 @@ Com [uv](https://docs.astral.sh/uv/getting-started/installation/) e Git instalad
   "mcpServers": {
     "dtf": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/gonbenvindo-debug/DTF-MCP@v0.1.1", "dtf-mcp"]
+      "args": ["--from", "git+https://github.com/gonbenvindo-debug/DTF-MCP@v0.1.2", "dtf-mcp"]
     }
   }
 }
@@ -28,12 +28,14 @@ Recebes o caminho de `raio-halftone.png`, as dimensões e a contagem de píxeis 
 | Argumento | Predefinição | Utilização |
 | --- | --- | --- |
 | `image_path` | Obrigatório | Caminho absoluto de um PNG ou JPEG acessível ao servidor. |
-| `background` | `auto` | Usa a transparência existente. Numa imagem opaca, reconhece preto, branco ou outra cor uniforme nas margens, com tolerância a pequenas variações. Se a cor for ambígua, pede uma escolha explícita. |
+| `background` | `auto` | Usa a transparência existente. Numa imagem opaca, reconhece fundos uniformes ou um fundo escuro com variações de luz nas margens. Se a leitura for ambígua, pede uma escolha explícita. |
 | `width_cm` | Largura física da imagem | Largura final de toda a tela. Usa a resolução do original quando disponível e assume 300 ppp quando ausente. |
 | `lpi` | `40` | Lineatura nominal de 15 a 60 linhas por polegada. Um valor mais alto aproxima os pontos. A grelha é arredondada ao píxel mais próximo. |
 | `dpi` | `300` | Resolução de saída, entre 150 e 1200 dpi. Alterar este valor conserva a largura física e a lineatura pedidas. |
 
 Para um logo sobre fundo preto, usa `black` e avalia o PNG sobre preto. A ferramenta considera o preto de toda a imagem como cor do tecido e ajusta a cor dos pontos para reproduzir o degradé à distância. O modo `white` faz o equivalente sobre branco. Para preservar detalhes opacos pretos e brancos de uma arte já recortada, escolhe `alpha`. Este modo aplica a retícula apenas à transparência.
+
+Em imagens com um fundo escuro irregular para tecido preto, as sombras profundas dão lugar ao tecido e a retícula desvanece nas extremidades. Este tratamento usa a luminosidade das margens e conserva as cores intensas do motivo.
 
 Define a largura antes da conversão. Redimensionar o PNG com interpolação pode voltar a criar píxeis semitransparentes. O limite é de 48 megapíxeis por imagem de entrada e saída.
 

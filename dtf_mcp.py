@@ -8,7 +8,7 @@ from statistics import median_low
 from typing import Annotated, Literal
 
 from mcp.server import MCPServer
-from PIL import Image, ImageChops, ImageCms, ImageColor, ImageOps
+from PIL import Image, ImageChops, ImageCms, ImageColor, ImageDraw, ImageOps
 from pydantic import Field
 
 server = MCPServer("DTF MCP")
@@ -17,15 +17,14 @@ MAX_PIXELS = 48_000_000
 Background = Literal["auto", "alpha", "black", "white"]
 
 
-def detect_background(rgba: Image.Image) -> str:
-    if rgba.getchannel("A").getextrema()[0] < 255:
-        return "alpha"
+def background_settings(rgba: Image.Image, requested: Background) -> tuple[str, int]:
+    if requested not in ("auto", "black") or rgba.getchannel("A").getextrema()[0] < 255:
+        return ("alpha" if requested == "auto" else requested), 0
     right, bottom = rgba.width - 1, rgba.height - 1
     corners = [rgba.getpixel((x, y))[:3] for x in (0, right) for y in (0, bottom)]
-    if all(max(pixel) <= 8 for pixel in corners):
-        return "black"
-    if all(min(pixel) >= 247 for pixel in corners):
-        return "white"
+    black_corners = all(max(pixel) <= 8 for pixel in corners)
+    if requested == "auto" and all(min(pixel) >= 247 for pixel in corners):
+        return "white", 0
     border = [rgba.getpixel(point)[:3] for i in range(17) for point in (
         (right * i // 16, 0), (right * i // 16, bottom), (0, bottom * i // 16), (right, bottom * i // 16),
     )]
@@ -34,9 +33,33 @@ def detect_background(rgba: Image.Image) -> str:
     def matches(pixel):
         return max(abs(value - base) for value, base in zip(pixel, matte)) <= 8
 
-    if all(map(matches, corners)) and sum(map(matches, border)) >= .8 * len(border):
-        return "#%02x%02x%02x" % matte
+    uniform = all(map(matches, corners)) and sum(map(matches, border)) >= .8 * len(border)
+    if requested == "auto" and uniform and not black_corners:
+        return "#%02x%02x%02x" % matte, 0
+    edge_luma = median_low((299 * r + 587 * g + 114 * b + 500) // 1000 for r, g, b in border)
+    if all(max(pixel) <= 64 for pixel in corners) and 2 <= edge_luma <= 32:
+        return "black", min(52, 14 + 2 * edge_luma)
+    if requested == "black" or black_corners:
+        return "black", 0
     raise ValueError("No uniform background detected. Choose background='alpha', 'black', or 'white'.")
+
+
+def shadow_mask(rgb: Image.Image, strength: Image.Image, floor: int) -> Image.Image:
+    def ramp(value: float) -> int:
+        t = min(1, max(0, value))
+        return round(255 * t * t * (3 - 2 * t))
+
+    # Luma separates the dark field; the channel peak protects saturated blue light.
+    light = ImageChops.lighter(rgb.convert("L"), strength.point(lambda v: .30 * v))
+    mask = light.point([ramp((v - floor) / 48) for v in range(256)])
+    feather = round(min(rgb.size) * .065)
+    if feather < 2:
+        return mask
+    edge = Image.new("L", rgb.size, 255)
+    draw = ImageDraw.Draw(edge)
+    for i in range(feather):
+        draw.rectangle((i, i, rgb.width - 1 - i, rgb.height - 1 - i), outline=ramp(i / feather))
+    return ImageChops.multiply(mask, edge)
 
 
 def screen(coverage: Image.Image, lpi: int, dpi: int) -> Image.Image:
@@ -65,7 +88,7 @@ def halftone(
 ) -> dict[str, str | int | float]:
     """Prepare a local DTF PNG with a 45-degree dot screen and binary alpha.
 
-    Auto uses existing transparency or detects a uniform matte, including colored backgrounds.
+    Auto uses existing transparency, detects uniform mattes, or fades a dark textured backdrop to black fabric.
     Force alpha to retain opaque ink, or black/white to screen against that garment color.
     Returns the new file path, print size, and verified pixel counts.
     """
@@ -99,7 +122,7 @@ def halftone(
     height = max(1, round(width * rgba.height / rgba.width))
     if width * height > MAX_PIXELS:
         raise ValueError("Output exceeds 48 megapixels. Choose a smaller width_cm.")
-    detected = detect_background(rgba) if background == "auto" else background
+    detected, shadow_floor = background_settings(rgba, background)
 
     rgba = rgba.resize((width, height), Image.Resampling.LANCZOS)
     coverage = rgba.getchannel("A")
@@ -115,6 +138,8 @@ def halftone(
         strength = reduce(ImageChops.lighter, contrast)
         # Dense, darker dots keep faint glows close to their original ink colors.
         ink = strength.point([round(255 * v / (v + .12 * (255 - v))) for v in range(256)])
+        if shadow_floor:
+            coverage = ImageChops.multiply(coverage, shadow_mask(rgb, strength, shadow_floor))
         if detected.startswith("#"):
             # Fade compression noise near the detected color before screening.
             delta = reduce(ImageChops.lighter, (band.point([abs(v - base) for v in range(256)])
