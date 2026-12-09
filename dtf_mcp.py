@@ -8,6 +8,7 @@ from statistics import median_low
 from typing import Annotated, Literal
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image, ImageChops, ImageCms, ImageColor, ImageDraw, ImageOps
 from pydantic import Field
 
@@ -64,8 +65,10 @@ def shadow_mask(rgb: Image.Image, strength: Image.Image, floor: int) -> Image.Im
 
 def screen(coverage: Image.Image, lpi: int, dpi: int) -> Image.Image:
     """Rank a periodic dot field so each input tone gets its share of ink."""
-    side = round(4 * sqrt(2) * dpi / lpi)
-    wave = [cos(tau * 4 * i / side) for i in range(side)]
+    # A longer repeat keeps fine rulings accurate when the pitch is only a few pixels.
+    cycles = 4 if lpi <= 60 else 32
+    side = max(2 * cycles + 1, round(cycles * sqrt(2) * dpi / lpi))
+    wave = [cos(tau * cycles * i / side) for i in range(side)]
     field = [wave[(x + y) % side] + wave[(y - x) % side]
              for y in range(side) for x in range(side)]
     tile = bytearray(len(field))
@@ -83,7 +86,7 @@ def halftone(
     image_path: Annotated[str, Field(description="Absolute path of a local PNG or JPEG.")],
     background: Background = "auto",
     width_cm: Annotated[float | None, Field(gt=0, allow_inf_nan=False, description="Print width in cm.")] = None,
-    lpi: Annotated[int, Field(ge=15, le=60, description="Screen ruling in lines per inch.")] = 40,
+    lpi: Annotated[int, Field(ge=15, description="Lines per inch. Pass the LPI requested by the user.")] = 100,
     dpi: Annotated[int, Field(ge=150, le=1200, description="Output resolution in pixels per inch.")] = DEFAULT_DPI,
 ) -> dict[str, str | int | float]:
     """Prepare a local DTF PNG with a 45-degree dot screen and binary alpha.
@@ -92,6 +95,9 @@ def halftone(
     Force alpha to retain opaque ink, or black/white to screen against that garment color.
     Returns the new file path, print size, and verified pixel counts.
     """
+    max_lpi = int(dpi / sqrt(2))
+    if lpi > max_lpi:
+        raise ToolError(f"A 45-degree screen at {dpi} dpi supports up to {max_lpi} LPI. Lower lpi or raise dpi.")
     path = Path(image_path).expanduser()
     if not path.is_absolute() or not path.is_file():
         raise ValueError("Supply the absolute path of an existing local PNG or JPEG.")
@@ -181,10 +187,11 @@ def halftone(
 
 
 @server.prompt(name="halftone")
-def halftone_prompt(image_path: str) -> str:
+def halftone_prompt(image_path: str, settings: str = "") -> str:
     """Prepare an image for DTF printing using the halftone tool."""
     arguments = json.dumps({"image_path": image_path}, ensure_ascii=False)
-    return f"Run the DTF MCP halftone tool with {arguments}. Return the PNG path and its verified alpha counts."
+    return (f"Run the DTF MCP halftone tool with {arguments}. Apply the user's requested LPI if given. "
+            f"Return the PNG path, LPI and verified alpha counts. {settings}").rstrip()
 
 
 def main() -> None:

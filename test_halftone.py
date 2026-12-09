@@ -5,10 +5,34 @@ from tempfile import TemporaryDirectory
 
 from mcp import StdioServerParameters
 from mcp.client import Client
-from PIL import Image, ImageStat
+from PIL import Image, ImageChops, ImageStat
 
 
 class HalftoneTest(unittest.IsolatedAsyncioTestCase):
+    async def test_requested_ruling(self):
+        process = StdioServerParameters(command=sys.executable, args=["-m", "dtf_mcp"])
+        with TemporaryDirectory() as folder:
+            path = Path(folder, "tint.png")
+            Image.new("RGBA", (300, 180), (0, 100, 255, 128)).save(path)
+            async with Client(process) as client:
+                options = {"image_path": str(path)}
+                prompt = await client.get_prompt("halftone", {**options, "settings": "usa 150 LPI"})
+                self.assertIn("usa 150 LPI", prompt.messages[0].content.text)
+                for args, expected in [({}, 100), ({"lpi": 150}, 150), ({"lpi": 40}, 40)]:
+                    result = await client.call_tool("halftone", {**options, **args})
+                    self.assertFalse(result.is_error, result.content)
+                    report = result.structured_content
+                    self.assertEqual((report["lpi"], report["dpi"], report["semitransparent"]), (expected, 300, 0))
+                    with Image.open(report["path"]) as saved:
+                        mask = saved.getchannel("A")
+                        # At half coverage, horizontal transitions measure the 45-degree screen pitch.
+                        changes = ImageChops.difference(mask, ImageChops.offset(mask, 1, 0)).crop((1, 0, *mask.size))
+                        measured = changes.histogram()[255] / (changes.width * changes.height) * 300 / 2**.5
+                        self.assertAlmostEqual(measured, expected, delta=2)
+                invalid = await client.call_tool("halftone", {**options, "lpi": 250})
+                self.assertTrue(invalid.is_error)
+                self.assertIn("212 LPI", invalid.content[0].text)
+
     async def test_dark_backdrop_does_not_print_a_rectangle(self):
         process = StdioServerParameters(command=sys.executable, args=["-m", "dtf_mcp"])
         with TemporaryDirectory() as folder:
