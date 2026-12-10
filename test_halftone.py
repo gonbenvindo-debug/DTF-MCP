@@ -1,5 +1,6 @@
 import sys
 import unittest
+from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,7 +19,7 @@ class HalftoneTest(unittest.IsolatedAsyncioTestCase):
                 options = {"image_path": str(path)}
                 prompt = await client.get_prompt("halftone", {**options, "settings": "usa 150 LPI"})
                 self.assertIn("usa 150 LPI", prompt.messages[0].content.text)
-                for args, expected in [({}, 100), ({"lpi": 150}, 150), ({"lpi": 40}, 40)]:
+                for args, expected in [({"lpi": 100}, 100), ({"lpi": 150}, 150), ({"lpi": 40}, 40)]:
                     result = await client.call_tool("halftone", {**options, **args})
                     self.assertFalse(result.is_error, result.content)
                     report = result.structured_content
@@ -32,6 +33,37 @@ class HalftoneTest(unittest.IsolatedAsyncioTestCase):
                 invalid = await client.call_tool("halftone", {**options, "lpi": 250})
                 self.assertTrue(invalid.is_error)
                 self.assertIn("212 LPI", invalid.content[0].text)
+
+    async def test_production_dot_and_gap(self):
+        process = StdioServerParameters(command=sys.executable, args=["-m", "dtf_mcp"])
+        with TemporaryDirectory() as folder:
+            path = Path(folder, "pastel.png")
+            Image.new("RGB", (240, 160), (250, 177, 200)).save(path)
+            async with Client(process) as client:
+                options = {"image_path": str(path), "background": "white"}
+                for args, ruling, diameter in [({}, 12, 11), ({"lpi": 20}, 20, 7), ({"dpi": 600}, 12, 23)]:
+                    result = await client.call_tool("halftone", {**options, **args})
+                    self.assertFalse(result.is_error, result.content)
+                    report = result.structured_content
+                    self.assertEqual((report["profile"], report["lpi"], report["semitransparent"]), ("production", ruling, 0))
+                    with Image.open(report["path"]) as saved:
+                        alpha = saved.getchannel("A")
+                        y = diameter // 2
+                        row = list(alpha.crop((0, y, alpha.width, y + 1)).tobytes())
+                        runs = [(value, len(list(run))) for value, run in groupby(row)]
+                        self.assertEqual(runs[:2], [(255, diameter), (0, round(report["dpi"] / ruling) - diameter)])
+                invalid = await client.call_tool("halftone", {**options, "profile": "production", "lpi": 60})
+                self.assertTrue(invalid.is_error)
+                art = Image.new("RGBA", (100, 100))
+                art.paste((50, 20, 200, 255), (25, 25, 75, 75))
+                art.putpixel((8, 8), (50, 20, 200, 255))
+                art.paste((0, 0, 0, 0), (50, 50, 52, 52))
+                art.save(path)
+                result = await client.call_tool("halftone", {"image_path": str(path)})
+                self.assertFalse(result.is_error, result.content)
+                with Image.open(result.structured_content["path"]) as saved:
+                    self.assertEqual(saved.getchannel("A").getbbox(), (25, 25, 75, 75))
+                    self.assertEqual(saved.getchannel("A").histogram()[255], 50 * 50)
 
     async def test_dark_backdrop_does_not_print_a_rectangle(self):
         process = StdioServerParameters(command=sys.executable, args=["-m", "dtf_mcp"])
@@ -71,7 +103,7 @@ class HalftoneTest(unittest.IsolatedAsyncioTestCase):
                             art.paste(tuple(max(0, v - 3) for v in matte) + (255,), (0, 0, 6, 6))
                         art.paste((12, 41, 90, 128 if mode == "alpha" else 255), (21, 21, 105, 63))
                         art.save(path, dpi=(300, 300))
-                        result = await client.call_tool("halftone", {"image_path": str(path)})
+                        result = await client.call_tool("halftone", {"image_path": str(path), "profile": "classic"})
                         self.assertFalse(result.is_error, result.content)
                         report = result.structured_content
                         self.assertEqual(report["background"], mode)
